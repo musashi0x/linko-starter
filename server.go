@@ -42,7 +42,7 @@ func newServer(store store.Store, port int, cancel context.CancelFunc, logger *s
 	mux.HandleFunc("GET /{shortCode}", s.handlerRedirect)
 	mux.HandleFunc("POST /admin/shutdown", s.handlerShutdown)
 
-	srv.Handler = s.requestLogger(mux)
+	srv.Handler = requestLogger(s.logger)(mux)
 
 	return s
 }
@@ -63,19 +63,17 @@ func (s *server) shutdown(ctx context.Context) error {
 	return s.httpServer.Shutdown(ctx)
 }
 
-func (s *server) requestLogger(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		next.ServeHTTP(w, r)
-		clientIP, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			clientIP = r.RemoteAddr
-		}
-		s.logger.Info("Served request",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"client_ip", clientIP,
-		)
-	})
+func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r)
+			logger.Info("Served request",
+				"method", r.Method,
+				"path", r.URL.Path,
+				"client_ip", r.RemoteAddr,
+			)
+		})
+	}
 }
 
 func (s *server) handlerShutdown(w http.ResponseWriter, r *http.Request) {

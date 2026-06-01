@@ -80,7 +80,7 @@ func initializeLogger(logFile string) (*slog.Logger, closeFunc, error) {
 			return nil, nil, err
 		}
 		buf := bufio.NewWriterSize(f, 8192)
-		fileHandler := slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelInfo})
+		fileHandler := slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelInfo})
 		close := func() error {
 			flushErr := buf.Flush()
 			closeErr := f.Close()
