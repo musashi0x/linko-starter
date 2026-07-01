@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	pkgerr "github.com/pkg/errors"
 )
 
 func Test_requestLogger(t *testing.T) {
@@ -39,3 +42,41 @@ func Test_requestLogger(t *testing.T) {
 		t.Errorf("unexpected status code: got %d, want %d", rr.Code, expectedStatusCode)
 	}
 }
+
+func Test_replaceAttr_ErrorGrouping(t *testing.T) {
+	t.Run("plain error", func(t *testing.T) {
+		logBuffer := &bytes.Buffer{}
+		logger := slog.New(slog.NewJSONHandler(logBuffer, &slog.HandlerOptions{
+			ReplaceAttr: replaceAttr,
+		}))
+		err := errors.New("plain error message")
+		logger.Error("some context", "error", err)
+
+		got := logBuffer.String()
+		if !bytes.Contains(logBuffer.Bytes(), []byte(`"error":{"message":"plain error message"}`)) {
+			t.Errorf("expected log to contain nested plain error, got: %s", got)
+		}
+	})
+
+	t.Run("wrapped error", func(t *testing.T) {
+		logBuffer := &bytes.Buffer{}
+		logger := slog.New(slog.NewJSONHandler(logBuffer, &slog.HandlerOptions{
+			ReplaceAttr: replaceAttr,
+		}))
+		plainErr := errors.New("original error")
+		wrappedErr := pkgerr.Wrap(plainErr, "context wrapper")
+		logger.Error("some context", "error", wrappedErr)
+
+		got := logBuffer.String()
+		if !bytes.Contains(logBuffer.Bytes(), []byte(`"message":"context wrapper: original error"`)) {
+			t.Errorf("expected log to contain nested wrapped error message, got: %s", got)
+		}
+		if !bytes.Contains(logBuffer.Bytes(), []byte(`"stack_trace"`)) {
+			t.Errorf("expected log to contain nested wrapped error stack trace, got: %s", got)
+		}
+		if !bytes.Contains(logBuffer.Bytes(), []byte(`Test_replaceAttr_ErrorGrouping`)) {
+			t.Errorf("expected stack trace to contain this test function name, got: %s", got)
+		}
+	})
+}
+

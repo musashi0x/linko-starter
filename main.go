@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 
+	pkgerr "github.com/pkg/errors"
+
 	"boot.dev/linko/internal/store"
 )
 
@@ -66,6 +68,32 @@ func (m *MultiHandler) WithGroup(name string) slog.Handler {
 	return &MultiHandler{handlers: hs}
 }
 
+type stackTracer interface {
+	error
+	StackTrace() pkgerr.StackTrace
+}
+
+func replaceAttr(_ []string, a slog.Attr) slog.Attr {
+	if a.Value.Kind() == slog.KindAny {
+		if err, ok := a.Value.Any().(error); ok {
+			if stackErr, ok := errors.AsType[stackTracer](err); ok {
+				return slog.GroupAttrs("error", slog.Attr{
+					Key:   "message",
+					Value: slog.StringValue(stackErr.Error()),
+				}, slog.Attr{
+					Key:   "stack_trace",
+					Value: slog.StringValue(fmt.Sprintf("%+v", stackErr.StackTrace())),
+				})
+			}
+			return slog.GroupAttrs("error", slog.Attr{
+				Key:   "message",
+				Value: slog.StringValue(err.Error()),
+			})
+		}
+	}
+	return a
+}
+
 // initializeLogger returns a logger that always writes to STDERR at DEBUG and
 // above. If logFile is non-empty (as it is in production), the logger also
 // writes to that file at INFO and above through an 8 KiB buffered writer. The
@@ -73,14 +101,20 @@ func (m *MultiHandler) WithGroup(name string) slog.Handler {
 // flushes the buffer and closes the file; for the STDERR-only logger it is a
 // no-op that returns nil.
 func initializeLogger(logFile string) (*slog.Logger, closeFunc, error) {
-	stderrHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug})
+	stderrHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		Level:       slog.LevelDebug,
+		ReplaceAttr: replaceAttr,
+	})
 	if logFile != "" {
 		f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 		if err != nil {
 			return nil, nil, err
 		}
 		buf := bufio.NewWriterSize(f, 8192)
-		fileHandler := slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelInfo})
+		fileHandler := slog.NewJSONHandler(buf, &slog.HandlerOptions{
+			Level:       slog.LevelInfo,
+			ReplaceAttr: replaceAttr,
+		})
 		close := func() error {
 			flushErr := buf.Flush()
 			closeErr := f.Close()
