@@ -14,6 +14,9 @@ import (
 
 	pkgerr "github.com/pkg/errors"
 
+	"github.com/lmittmann/tint"
+	"github.com/mattn/go-isatty"
+
 	"boot.dev/linko/internal/build"
 	"boot.dev/linko/internal/linkoerr"
 	"boot.dev/linko/internal/store"
@@ -123,9 +126,11 @@ func replaceAttr(_ []string, a slog.Attr) slog.Attr {
 // flushes the buffer and closes the file; for the STDERR-only logger it is a
 // no-op that returns nil.
 func initializeLogger(logFile string) (*slog.Logger, closeFunc, error) {
-	stderrHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+	noColor := !isatty.IsTerminal(os.Stderr.Fd()) && !isatty.IsCygwinTerminal(os.Stderr.Fd())
+	stderrHandler := tint.NewHandler(os.Stderr, &tint.Options{
 		Level:       slog.LevelDebug,
 		ReplaceAttr: replaceAttr,
+		NoColor:     noColor,
 	})
 	if logFile != "" {
 		f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
