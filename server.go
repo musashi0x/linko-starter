@@ -98,6 +98,12 @@ func (s *spyResponseWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+type LogContext struct {
+	Username string
+}
+
+const logContextKey contextKey = "log_context"
+
 func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +116,9 @@ func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			}
 
 			wSpy := &spyResponseWriter{ResponseWriter: w}
+
+			logCtx := &LogContext{}
+			r = r.WithContext(context.WithValue(r.Context(), logContextKey, logCtx))
 
 			next.ServeHTTP(wSpy, r)
 
@@ -125,7 +134,7 @@ func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 				status = http.StatusOK
 			}
 
-			logger.Info("Served request",
+			logArgs := []any{
 				"method", r.Method,
 				"path", r.URL.Path,
 				"client_ip", r.RemoteAddr,
@@ -133,7 +142,12 @@ func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 				"request_body_bytes", reqBodyBytes,
 				"response_status", status,
 				"response_body_bytes", wSpy.writtenBytes,
-			)
+			}
+			if logCtx.Username != "" {
+				logArgs = append(logArgs, "user", logCtx.Username)
+			}
+
+			logger.Info("Served request", logArgs...)
 		})
 	}
 }
