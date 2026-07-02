@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -44,7 +45,7 @@ func newServer(store store.Store, port int, cancel context.CancelFunc, logger *s
 	mux.HandleFunc("GET /{shortCode}", s.handlerRedirect)
 	mux.HandleFunc("POST /admin/shutdown", s.handlerShutdown)
 
-	srv.Handler = requestLogger(s.logger)(mux)
+	srv.Handler = requestID(requestLogger(s.logger)(mux))
 
 	return s
 }
@@ -100,9 +101,21 @@ func (s *spyResponseWriter) Write(p []byte) (int, error) {
 
 type LogContext struct {
 	Username string
+	Error    error
 }
 
 const logContextKey contextKey = "log_context"
+
+func requestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqID := r.Header.Get("X-Request-ID")
+		if reqID == "" {
+			reqID = rand.Text()
+		}
+		w.Header().Set("X-Request-ID", reqID)
+		next.ServeHTTP(w, r)
+	})
+}
 
 func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -135,6 +148,7 @@ func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			}
 
 			logArgs := []any{
+				"request_id", w.Header().Get("X-Request-ID"),
 				"method", r.Method,
 				"path", r.URL.Path,
 				"client_ip", r.RemoteAddr,
@@ -146,10 +160,20 @@ func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			if logCtx.Username != "" {
 				logArgs = append(logArgs, "user", logCtx.Username)
 			}
+			if logCtx.Error != nil {
+				logArgs = append(logArgs, "error", logCtx.Error)
+			}
 
 			logger.Info("Served request", logArgs...)
 		})
 	}
+}
+
+func httpError(ctx context.Context, w http.ResponseWriter, statusCode int, err error) {
+	if logCtx, ok := ctx.Value(logContextKey).(*LogContext); ok && logCtx != nil {
+		logCtx.Error = err
+	}
+	http.Error(w, err.Error(), statusCode)
 }
 
 func (s *server) handlerShutdown(w http.ResponseWriter, r *http.Request) {

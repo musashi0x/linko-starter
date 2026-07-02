@@ -30,13 +30,14 @@ func Test_requestLogger(t *testing.T) {
 
 	requestLoggerMiddleware := requestLogger(logger)
 	dummyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
-	loggedHandler := requestLoggerMiddleware(dummyHandler)
+	loggedHandler := requestID(requestLoggerMiddleware(dummyHandler))
 
 	req := httptest.NewRequest("GET", "http://lin.ko/api/stats", nil)
+	req.Header.Set("X-Request-ID", "test-request-id-123")
 	rr := httptest.NewRecorder()
 	loggedHandler.ServeHTTP(rr, req)
 
-	const expectedLogString = `time=2023-10-01T12:34:57.000Z level=INFO msg="Served request" method=GET path=/api/stats client_ip=192.0.2.1:1234 duration=100ms request_body_bytes=0 response_status=200 response_body_bytes=0` + "\n"
+	const expectedLogString = `time=2023-10-01T12:34:57.000Z level=INFO msg="Served request" request_id=test-request-id-123 method=GET path=/api/stats client_ip=192.0.2.1:1234 duration=100ms request_body_bytes=0 response_status=200 response_body_bytes=0` + "\n"
 	const expectedStatusCode = http.StatusOK
 
 	if got := logBuffer.String(); got != expectedLogString {
@@ -44,6 +45,9 @@ func Test_requestLogger(t *testing.T) {
 	}
 	if rr.Code != expectedStatusCode {
 		t.Errorf("unexpected status code: got %d, want %d", rr.Code, expectedStatusCode)
+	}
+	if rr.Header().Get("X-Request-ID") != "test-request-id-123" {
+		t.Errorf("expected response header X-Request-ID to be %q, got %q", "test-request-id-123", rr.Header().Get("X-Request-ID"))
 	}
 }
 
@@ -68,13 +72,14 @@ func Test_requestLogger_with_user(t *testing.T) {
 			logCtx.Username = "frodo"
 		}
 	})
-	loggedHandler := requestLoggerMiddleware(dummyHandler)
+	loggedHandler := requestID(requestLoggerMiddleware(dummyHandler))
 
 	req := httptest.NewRequest("GET", "http://lin.ko/api/stats", nil)
+	req.Header.Set("X-Request-ID", "test-request-id-user-456")
 	rr := httptest.NewRecorder()
 	loggedHandler.ServeHTTP(rr, req)
 
-	const expectedLogString = `time=2023-10-01T12:34:57.000Z level=INFO msg="Served request" method=GET path=/api/stats client_ip=192.0.2.1:1234 duration=100ms request_body_bytes=0 response_status=200 response_body_bytes=0 user=frodo` + "\n"
+	const expectedLogString = `time=2023-10-01T12:34:57.000Z level=INFO msg="Served request" request_id=test-request-id-user-456 method=GET path=/api/stats client_ip=192.0.2.1:1234 duration=100ms request_body_bytes=0 response_status=200 response_body_bytes=0 user=frodo` + "\n"
 	const expectedStatusCode = http.StatusOK
 
 	if got := logBuffer.String(); got != expectedLogString {
@@ -82,6 +87,9 @@ func Test_requestLogger_with_user(t *testing.T) {
 	}
 	if rr.Code != expectedStatusCode {
 		t.Errorf("unexpected status code: got %d, want %d", rr.Code, expectedStatusCode)
+	}
+	if rr.Header().Get("X-Request-ID") != "test-request-id-user-456" {
+		t.Errorf("expected response header X-Request-ID to be %q, got %q", "test-request-id-user-456", rr.Header().Get("X-Request-ID"))
 	}
 }
 
