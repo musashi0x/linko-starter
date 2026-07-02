@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"time"
 
 	"boot.dev/linko/internal/store"
 )
@@ -63,14 +65,74 @@ func (s *server) shutdown(ctx context.Context) error {
 	return s.httpServer.Shutdown(ctx)
 }
 
+type spyReadCloser struct {
+	io.ReadCloser
+	readBytes int64
+}
+
+func (s *spyReadCloser) Read(p []byte) (int, error) {
+	n, err := s.ReadCloser.Read(p)
+	s.readBytes += int64(n)
+	return n, err
+}
+
+type spyResponseWriter struct {
+	http.ResponseWriter
+	statusCode   int
+	writtenBytes int64
+}
+
+func (s *spyResponseWriter) WriteHeader(statusCode int) {
+	if s.statusCode == 0 {
+		s.statusCode = statusCode
+	}
+	s.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (s *spyResponseWriter) Write(p []byte) (int, error) {
+	if s.statusCode == 0 {
+		s.statusCode = http.StatusOK
+	}
+	n, err := s.ResponseWriter.Write(p)
+	s.writtenBytes += int64(n)
+	return n, err
+}
+
 func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(w, r)
+			start := time.Now()
+
+			var bodySpy *spyReadCloser
+			if r.Body != nil {
+				bodySpy = &spyReadCloser{ReadCloser: r.Body}
+				r.Body = bodySpy
+			}
+
+			wSpy := &spyResponseWriter{ResponseWriter: w}
+
+			next.ServeHTTP(wSpy, r)
+
+			duration := time.Since(start)
+
+			var reqBodyBytes int64
+			if bodySpy != nil {
+				reqBodyBytes = bodySpy.readBytes
+			}
+
+			status := wSpy.statusCode
+			if status == 0 {
+				status = http.StatusOK
+			}
+
 			logger.Info("Served request",
 				"method", r.Method,
 				"path", r.URL.Path,
 				"client_ip", r.RemoteAddr,
+				"duration", duration,
+				"request_body_bytes", reqBodyBytes,
+				"response_status", status,
+				"response_body_bytes", wSpy.writtenBytes,
 			)
 		})
 	}
