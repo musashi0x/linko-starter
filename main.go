@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/lmittmann/tint"
 	"github.com/mattn/go-isatty"
+	"gopkg.in/natefinch/lumberjack.v2"
 
 	"boot.dev/linko/internal/build"
 	"boot.dev/linko/internal/linkoerr"
@@ -133,22 +133,19 @@ func initializeLogger(logFile string) (*slog.Logger, closeFunc, error) {
 		NoColor:     noColor,
 	})
 	if logFile != "" {
-		f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		if err != nil {
-			return nil, nil, err
+		jackLogger := &lumberjack.Logger{
+			Filename:   logFile,
+			MaxSize:    1, // megabytes
+			MaxBackups: 3,
+			MaxAge:     28, // days
+			Compress:   true,
 		}
-		buf := bufio.NewWriterSize(f, 8192)
-		fileHandler := slog.NewJSONHandler(buf, &slog.HandlerOptions{
+		fileHandler := slog.NewJSONHandler(jackLogger, &slog.HandlerOptions{
 			Level:       slog.LevelInfo,
 			ReplaceAttr: replaceAttr,
 		})
 		close := func() error {
-			flushErr := buf.Flush()
-			closeErr := f.Close()
-			if flushErr != nil {
-				return flushErr
-			}
-			return closeErr
+			return jackLogger.Close()
 		}
 		return slog.New(NewMultiHandler(stderrHandler, fileHandler)), close, nil
 	}
