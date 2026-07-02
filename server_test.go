@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"boot.dev/linko/internal/linkoerr"
 	pkgerr "github.com/pkg/errors"
 )
 
@@ -78,5 +79,47 @@ func Test_replaceAttr_ErrorGrouping(t *testing.T) {
 			t.Errorf("expected stack trace to contain this test function name, got: %s", got)
 		}
 	})
-}
 
+	t.Run("linkoerr attribute error", func(t *testing.T) {
+		logBuffer := &bytes.Buffer{}
+		logger := slog.New(slog.NewJSONHandler(logBuffer, &slog.HandlerOptions{
+			ReplaceAttr: replaceAttr,
+		}))
+		plainErr := errors.New("original error")
+		withAttrsErr := linkoerr.WithAttrs(plainErr, "path", "/some/path", "foo", "bar")
+		logger.Error("some context", "error", withAttrsErr)
+
+		got := logBuffer.String()
+		if !bytes.Contains(logBuffer.Bytes(), []byte(`"message":"original error"`)) {
+			t.Errorf("expected log to contain message, got: %s", got)
+		}
+		if !bytes.Contains(logBuffer.Bytes(), []byte(`"path":"/some/path"`)) {
+			t.Errorf("expected log to contain path, got: %s", got)
+		}
+		if !bytes.Contains(logBuffer.Bytes(), []byte(`"foo":"bar"`)) {
+			t.Errorf("expected log to contain foo, got: %s", got)
+		}
+	})
+
+	t.Run("multi-error", func(t *testing.T) {
+		logBuffer := &bytes.Buffer{}
+		logger := slog.New(slog.NewJSONHandler(logBuffer, &slog.HandlerOptions{
+			ReplaceAttr: replaceAttr,
+		}))
+		err1 := errors.New("first error")
+		err2 := linkoerr.WithAttrs(errors.New("second error"), "path", "/another/path")
+		joinedErr := errors.Join(err1, err2)
+		logger.Error("some context", "error", joinedErr)
+
+		got := logBuffer.String()
+		if !bytes.Contains(logBuffer.Bytes(), []byte(`"errors"`)) {
+			t.Errorf("expected log to contain errors, got: %s", got)
+		}
+		if !bytes.Contains(logBuffer.Bytes(), []byte(`"error_1":{"message":"first error"}`)) {
+			t.Errorf("expected log to contain error_1, got: %s", got)
+		}
+		if !bytes.Contains(logBuffer.Bytes(), []byte(`"error_2":{"message":"second error","path":"/another/path"}`)) {
+			t.Errorf("expected log to contain error_2, got: %s", got)
+		}
+	})
+}

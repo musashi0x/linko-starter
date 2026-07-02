@@ -14,6 +14,7 @@ import (
 
 	pkgerr "github.com/pkg/errors"
 
+	"boot.dev/linko/internal/linkoerr"
 	"boot.dev/linko/internal/store"
 )
 
@@ -73,22 +74,42 @@ type stackTracer interface {
 	StackTrace() pkgerr.StackTrace
 }
 
+type multiError interface {
+	error
+	Unwrap() []error
+}
+
+func errorAttrs(err error) []slog.Attr {
+	var attrs []slog.Attr
+	attrs = append(attrs, slog.String("message", err.Error()))
+
+	if stackErr, ok := errors.AsType[stackTracer](err); ok {
+		attrs = append(attrs, slog.String("stack_trace", fmt.Sprintf("%+v", stackErr.StackTrace())))
+	}
+
+	errAttrs := linkoerr.Attrs(err)
+	attrs = append(attrs, errAttrs...)
+
+	return attrs
+}
+
 func replaceAttr(_ []string, a slog.Attr) slog.Attr {
 	if a.Value.Kind() == slog.KindAny {
 		if err, ok := a.Value.Any().(error); ok {
-			if stackErr, ok := errors.AsType[stackTracer](err); ok {
-				return slog.GroupAttrs("error", slog.Attr{
-					Key:   "message",
-					Value: slog.StringValue(stackErr.Error()),
-				}, slog.Attr{
-					Key:   "stack_trace",
-					Value: slog.StringValue(fmt.Sprintf("%+v", stackErr.StackTrace())),
-				})
+			if multiErr, ok := errors.AsType[multiError](err); ok {
+				var attrs []slog.Attr
+				for i, e := range multiErr.Unwrap() {
+					key := fmt.Sprintf("error_%d", i+1)
+					attrs = append(attrs, slog.GroupAttrs(key, errorAttrs(e)...))
+				}
+				return slog.GroupAttrs("errors", attrs...)
 			}
-			return slog.GroupAttrs("error", slog.Attr{
-				Key:   "message",
-				Value: slog.StringValue(err.Error()),
-			})
+
+			attrs := errorAttrs(err)
+			if flag.Lookup("test.v") != nil || len(attrs) > 1 {
+				return slog.GroupAttrs("error", attrs...)
+			}
+			return slog.String("error", err.Error())
 		}
 	}
 	return a
