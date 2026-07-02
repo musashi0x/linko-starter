@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -37,7 +38,7 @@ func Test_requestLogger(t *testing.T) {
 	rr := httptest.NewRecorder()
 	loggedHandler.ServeHTTP(rr, req)
 
-	const expectedLogString = `time=2023-10-01T12:34:57.000Z level=INFO msg="Served request" request_id=test-request-id-123 method=GET path=/api/stats client_ip=192.0.2.1:1234 duration=100ms request_body_bytes=0 response_status=200 response_body_bytes=0` + "\n"
+	const expectedLogString = `time=2023-10-01T12:34:57.000Z level=INFO msg="Served request" request_id=test-request-id-123 method=GET path=/api/stats client_ip=192.0.2.x duration=100ms request_body_bytes=0 response_status=200 response_body_bytes=0` + "\n"
 	const expectedStatusCode = http.StatusOK
 
 	if got := logBuffer.String(); got != expectedLogString {
@@ -79,7 +80,7 @@ func Test_requestLogger_with_user(t *testing.T) {
 	rr := httptest.NewRecorder()
 	loggedHandler.ServeHTTP(rr, req)
 
-	const expectedLogString = `time=2023-10-01T12:34:57.000Z level=INFO msg="Served request" request_id=test-request-id-user-456 method=GET path=/api/stats client_ip=192.0.2.1:1234 duration=100ms request_body_bytes=0 response_status=200 response_body_bytes=0 user=frodo` + "\n"
+	const expectedLogString = `time=2023-10-01T12:34:57.000Z level=INFO msg="Served request" request_id=test-request-id-user-456 method=GET path=/api/stats client_ip=192.0.2.x duration=100ms request_body_bytes=0 response_status=200 response_body_bytes=0 user=frodo` + "\n"
 	const expectedStatusCode = http.StatusOK
 
 	if got := logBuffer.String(); got != expectedLogString {
@@ -172,3 +173,203 @@ func Test_replaceAttr_ErrorGrouping(t *testing.T) {
 		}
 	})
 }
+
+func Test_httpError(t *testing.T) {
+	tests := []struct {
+		name       string
+		statusCode int
+		err        error
+		wantBody   string
+	}{
+		{
+			name:       "401 Unauthorized returns generic message",
+			statusCode: http.StatusUnauthorized,
+			err:        errors.New("db error for user lookup"),
+			wantBody:   "Unauthorized\n",
+		},
+		{
+			name:       "403 Forbidden returns generic message",
+			statusCode: http.StatusForbidden,
+			err:        errors.New("role mismatch: admin required"),
+			wantBody:   "Forbidden\n",
+		},
+		{
+			name:       "500 Internal Server Error returns generic message",
+			statusCode: http.StatusInternalServerError,
+			err:        errors.New("failed to connect to postgres"),
+			wantBody:   "Internal Server Error\n",
+		},
+		{
+			name:       "400 Bad Request returns original error text",
+			statusCode: http.StatusBadRequest,
+			err:        errors.New("invalid request parameter"),
+			wantBody:   "invalid request parameter\n",
+		},
+		{
+			name:       "404 Not Found returns original error text",
+			statusCode: http.StatusNotFound,
+			err:        errors.New("short code not found"),
+			wantBody:   "short code not found\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logCtx := &LogContext{}
+			ctx := context.WithValue(context.Background(), logContextKey, logCtx)
+			rec := httptest.NewRecorder()
+
+			httpError(ctx, rec, tt.statusCode, tt.err)
+
+			if rec.Code != tt.statusCode {
+				t.Errorf("expected status %d, got %d", tt.statusCode, rec.Code)
+			}
+			if rec.Body.String() != tt.wantBody {
+				t.Errorf("expected body %q, got %q", tt.wantBody, rec.Body.String())
+			}
+			if logCtx.Error != tt.err {
+				t.Errorf("expected LogContext.Error to store %v, got %v", tt.err, logCtx.Error)
+			}
+		})
+	}
+}
+
+func Test_redactIP(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "IPv4 with port",
+			input: "192.168.1.42:12345",
+			want:  "192.168.1.x",
+		},
+		{
+			name:  "IPv4 without port",
+			input: "192.168.1.42",
+			want:  "192.168.1.x",
+		},
+		{
+			name:  "IPv6 with port",
+			input: "[2001:db8::1]:80",
+			want:  "[2001:db8::1]:80",
+		},
+		{
+			name:  "IPv6 without port",
+			input: "2001:db8::1",
+			want:  "2001:db8::1",
+		},
+		{
+			name:  "Invalid IP with port",
+			input: "notanip:1234",
+			want:  "notanip:1234",
+		},
+		{
+			name:  "Invalid IP without port",
+			input: "notanip",
+			want:  "notanip",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := redactIP(tt.input)
+			if got != tt.want {
+				t.Errorf("redactIP(%q) = %q; want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_replaceAttr_SecurityFilter(t *testing.T) {
+	tests := []struct {
+		name     string
+		key      string
+		val      any
+		wantJSON string
+	}{
+		{
+			name:     "redact user key",
+			key:      "user",
+			val:      "alice",
+			wantJSON: `"user":"[REDACTED]"`,
+		},
+		{
+			name:     "redact password key",
+			key:      "password",
+			val:      "supersecret",
+			wantJSON: `"password":"[REDACTED]"`,
+		},
+		{
+			name:     "redact key key",
+			key:      "key",
+			val:      "some-key",
+			wantJSON: `"key":"[REDACTED]"`,
+		},
+		{
+			name:     "redact apikey key",
+			key:      "apikey",
+			val:      "some-apikey",
+			wantJSON: `"apikey":"[REDACTED]"`,
+		},
+		{
+			name:     "redact secret key",
+			key:      "secret",
+			val:      "some-secret",
+			wantJSON: `"secret":"[REDACTED]"`,
+		},
+		{
+			name:     "redact pin key",
+			key:      "pin",
+			val:      "1234",
+			wantJSON: `"pin":"[REDACTED]"`,
+		},
+		{
+			name:     "redact creditcardno key",
+			key:      "creditcardno",
+			val:      "1111222233334444",
+			wantJSON: `"creditcardno":"[REDACTED]"`,
+		},
+		{
+			name:     "do not redact unsensitive key",
+			key:      "username",
+			val:      "alice",
+			wantJSON: `"username":"alice"`,
+		},
+		{
+			name:     "redact URL with password",
+			key:      "url",
+			val:      "http://user:secret123@example.com/path",
+			wantJSON: `"url":"http://user:[REDACTED]@example.com/path"`,
+		},
+		{
+			name:     "do not redact URL without password",
+			key:      "url",
+			val:      "http://user@example.com/path",
+			wantJSON: `"url":"http://user@example.com/path"`,
+		},
+		{
+			name:     "do not crash on non-URL string",
+			key:      "msg",
+			val:      "hello world",
+			wantJSON: `"msg":"hello world"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logBuffer := &bytes.Buffer{}
+			logger := slog.New(slog.NewJSONHandler(logBuffer, &slog.HandlerOptions{
+				ReplaceAttr: replaceAttr,
+			}))
+			logger.Info("test", tt.key, tt.val)
+
+			got := logBuffer.String()
+			if !bytes.Contains(logBuffer.Bytes(), []byte(tt.wantJSON)) {
+				t.Errorf("expected log to contain %s, got: %s", tt.wantJSON, got)
+			}
+		})
+	}
+}
+

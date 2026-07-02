@@ -6,8 +6,11 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -98,6 +101,24 @@ func errorAttrs(err error) []slog.Attr {
 }
 
 func replaceAttr(_ []string, a slog.Attr) slog.Attr {
+	sensitiveKeys := []string{"password", "key", "apikey", "secret", "pin", "creditcardno", "user"}
+	if slices.Contains(sensitiveKeys, a.Key) {
+		a.Value = slog.StringValue("[REDACTED]")
+		return a
+	}
+
+	if a.Value.Kind() == slog.KindString {
+		val := a.Value.String()
+		if u, err := url.Parse(val); err == nil && u.User != nil {
+			if _, hasPass := u.User.Password(); hasPass {
+				u.User = url.UserPassword(u.User.Username(), "[REDACTED]")
+				redactedURL := u.String()
+				redactedURL = strings.ReplaceAll(redactedURL, "%5BREDACTED%5D", "[REDACTED]")
+				a.Value = slog.StringValue(redactedURL)
+			}
+		}
+	}
+
 	if a.Value.Kind() == slog.KindAny {
 		if err, ok := a.Value.Any().(error); ok {
 			if multiErr, ok := errors.AsType[multiError](err); ok {

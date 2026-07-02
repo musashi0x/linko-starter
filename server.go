@@ -151,7 +151,7 @@ func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 				"request_id", w.Header().Get("X-Request-ID"),
 				"method", r.Method,
 				"path", r.URL.Path,
-				"client_ip", r.RemoteAddr,
+				"client_ip", redactIP(r.RemoteAddr),
 				"duration", duration,
 				"request_body_bytes", reqBodyBytes,
 				"response_status", status,
@@ -169,11 +169,34 @@ func requestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
+func redactIP(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return addr
+	}
+
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return addr
+	}
+
+	return fmt.Sprintf("%d.%d.%d.x", ip4[0], ip4[1], ip4[2])
+}
+
 func httpError(ctx context.Context, w http.ResponseWriter, statusCode int, err error) {
 	if logCtx, ok := ctx.Value(logContextKey).(*LogContext); ok && logCtx != nil {
 		logCtx.Error = err
 	}
-	http.Error(w, err.Error(), statusCode)
+	msg := err.Error()
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden || statusCode == http.StatusInternalServerError {
+		msg = http.StatusText(statusCode)
+	}
+	http.Error(w, msg, statusCode)
 }
 
 func (s *server) handlerShutdown(w http.ResponseWriter, r *http.Request) {
